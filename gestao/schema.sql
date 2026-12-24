@@ -158,6 +158,13 @@ create table if not exists public.vendas_maquinas (
   check (pagas_venda between 0 and parcelas_venda)
 );
 create index if not exists vendas_maquinas_empresa_data on public.vendas_maquinas (empresa_id, data_venda);
+-- quantidade (os preços são por máquina) e entrada, além das parcelas
+alter table public.vendas_maquinas
+  add column if not exists quantidade int not null default 1 check (quantidade >= 1),
+  add column if not exists entrada_compra numeric(14,2) not null default 0 check (entrada_compra >= 0),
+  add column if not exists entrada_venda numeric(14,2) not null default 0 check (entrada_venda >= 0),
+  add column if not exists entrada_paga_compra boolean not null default true,
+  add column if not exists entrada_paga_venda boolean not null default true;
 grant select, insert, update, delete on public.vendas_maquinas to authenticated;
 
 -- Níveis de acesso: permissoes = {"modulo": ["ver","criar",...], ...}
