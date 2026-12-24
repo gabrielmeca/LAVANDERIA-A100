@@ -165,6 +165,10 @@ alter table public.vendas_maquinas
   add column if not exists entrada_venda numeric(14,2) not null default 0 check (entrada_venda >= 0),
   add column if not exists entrada_paga_compra boolean not null default true,
   add column if not exists entrada_paga_venda boolean not null default true;
+-- parcelas: [{"venc": "2027-01-24", "pago": false, "data": null}, ...] (vazio = mensais a partir da data da venda)
+alter table public.vendas_maquinas
+  add column if not exists parc_compra jsonb,
+  add column if not exists parc_venda jsonb;
 grant select, insert, update, delete on public.vendas_maquinas to authenticated;
 
 -- Níveis de acesso: permissoes = {"modulo": ["ver","criar",...], ...}

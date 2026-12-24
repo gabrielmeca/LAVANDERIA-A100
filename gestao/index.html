@@ -135,6 +135,16 @@
   .tag.receber, .tag.pago, .tag.ok, .tag.entrada { background: var(--green-soft); color: var(--green); }
   .tag.pagar, .tag.vencido, .tag.zerado, .tag.saida { background: var(--red-soft); color: var(--red); }
   .tag.pendente, .tag.baixo, .tag.ajuste { background: var(--amber-soft); color: var(--amber); }
+  .vm-tbl input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--teal); display: block; }
+  @media (max-width: 560px) {
+    .vm-tbl thead { display: none; }
+    .vm-tbl tr { display: grid; grid-template-columns: 34px 1fr 150px; align-items: center; border-bottom: 1px solid var(--line); padding: 6px 0; }
+    .vm-tbl td { border: none; padding: 3px 4px; }
+    .vm-tbl td:nth-child(4) { grid-column: 2 / -1; display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+    .vm-tbl td:nth-child(4) input { width: 142px; }
+    .vm-tbl td.pg::before { content: 'Pago em'; font-size: 12px; color: var(--ink-soft); }
+    .vm-tbl td.pg[style*="hidden"], .vm-tbl td:empty { display: none; }
+  }
   .tag.parcial { background: var(--teal-soft); color: var(--teal-dark); }
   .tag.cancelado { background: var(--panel-2); color: var(--ink-muted); text-decoration: line-through; }
   .val-in { color: var(--green); font-weight: 600; }
@@ -1224,20 +1234,32 @@ function formServico(id) {
 // ---------------- VENDAS DE MÁQUINAS ----------------
 // Controle à parte: não gera lançamentos em Contas a pagar / receber.
 const VF = { q: '', situacao: '', preset: 'tudo', de: '', ate: '' };
-const SIT_VM = { pendente: 'Pendente', parcial: 'Parcial', pago: 'Pago' };
-const FILTRO_VM = [['receber', 'Cliente ainda deve'], ['pagar', 'Ainda devo ao fornecedor'], ['quitada', 'Quitadas'], ['instalar', 'Sem data de instalação']];
+const SIT_VM = { pendente: 'Pendente', parcial: 'Parcial', pago: 'Pago', vencido: 'Vencido' };
+const FILTRO_VM = [['receber', 'Cliente ainda deve'], ['pagar', 'Ainda devo ao fornecedor'], ['vencida', 'Com parcela vencida'], ['quitada', 'Quitadas'], ['instalar', 'Sem data de instalação']];
 function setVF(k, v) { VF[k] = v; if (k === 'de' || k === 'ate') VF.preset = ''; renderMaquinasLista(); }
 function setVmPreset(p) { VF.preset = p; [VF.de, VF.ate] = presetRange(p); renderTab(); }
 // lado = 'compra' (eu pago ao fornecedor) ou 'venda' (o cliente me paga)
 // total = preço unitário x quantidade; as parcelas dividem o que sobra depois da entrada
+const cent = n => Math.round(n * 100) / 100;
+// lista de parcelas de um lado: vencimento, se foi paga e quando. Fica salva em parc_compra / parc_venda;
+// sem lista salva, os vencimentos são mensais a partir da data da venda
+function parcelasMaquina(v, lado, resto) {
+  const n = Math.max(1, num(v['parcelas_' + lado])), salvas = Array.isArray(v['parc_' + lado]) ? v['parc_' + lado] : null;
+  const valor = Math.floor(Math.round(resto * 100) / n) / 100;
+  return Array.from({ length: n }, (_, i) => {
+    const p = salvas?.[i] || { pago: !salvas && i < num(v['pagas_' + lado]) };
+    return { venc: p.venc || addMonths(v.data_venda || today(), i + 1), pago: !!p.pago, data: p.data || null, valor: i === n - 1 ? cent(resto - valor * (n - 1)) : valor };
+  });
+}
 function ladoMaquina(v, lado) {
-  const cent = n => Math.round(n * 100) / 100;
   const qtd = Math.max(1, num(v.quantidade ?? 1)), total = cent(num(v['preco_' + lado]) * qtd);
   const entrada = Math.min(total, num(v['entrada_' + lado])), entradaPaga = v['entrada_paga_' + lado] !== false, resto = cent(total - entrada);
-  const parcelas = Math.max(1, num(v['parcelas_' + lado])), pagas = Math.min(parcelas, num(v['pagas_' + lado]));
-  const pago = cent((entradaPaga ? entrada : 0) + (pagas === parcelas ? resto : cent(resto * pagas / parcelas)));
-  const falta = cent(total - pago);
-  return { qtd, unit: num(v['preco_' + lado]), total, entrada, entradaPaga, resto, parcelas, pagas, pago, falta, status: falta <= 0 ? 'pago' : pago > 0 ? 'parcial' : 'pendente' };
+  const lista = resto ? parcelasMaquina(v, lado, resto) : [], abertas = lista.filter(p => !p.pago);
+  const falta = cent((entradaPaga ? 0 : entrada) + abertas.reduce((s, p) => s + p.valor, 0)), pago = cent(total - falta);
+  const vencido = cent(abertas.filter(p => p.venc < today()).reduce((s, p) => s + p.valor, 0));
+  const proxima = abertas.reduce((m, p) => !m || p.venc < m.venc ? p : m, null);
+  return { qtd, unit: num(v['preco_' + lado]), total, entrada, entradaPaga, resto, lista, parcelas: Math.max(1, num(v['parcelas_' + lado])), pagas: lista.length - abertas.length, pago, falta, vencido, proxima,
+    status: falta <= 0 ? 'pago' : vencido > 0 ? 'vencido' : pago > 0 ? 'parcial' : 'pendente' };
 }
 function condicaoMaquina(l) {
   if (!l.total) return '';
@@ -1266,6 +1288,7 @@ function filtrarMaquinas() {
     const deveCliente = ladoMaquina(v, 'venda').status !== 'pago', devoFornecedor = ladoMaquina(v, 'compra').status !== 'pago';
     if (VF.situacao === 'receber' && !deveCliente) return false;
     if (VF.situacao === 'pagar' && !devoFornecedor) return false;
+    if (VF.situacao === 'vencida' && !ladoMaquina(v, 'venda').vencido && !ladoMaquina(v, 'compra').vencido) return false;
     if (VF.situacao === 'quitada' && (deveCliente || devoFornecedor)) return false;
     if (VF.situacao === 'instalar' && v.data_instalacao) return false;
     if ((VF.de || VF.ate) && !inPeriod(v.data_venda, VF.de, VF.ate)) return false;
@@ -1278,70 +1301,82 @@ function renderMaquinasLista() {
   const multi = !empresaAtual && D.empresas.length > 1;
   const soma = (lado, campo) => rows.reduce((s, v) => s + ladoMaquina(v, lado)[campo], 0);
   const vendido = soma('venda', 'total'), comprado = soma('compra', 'total'), maquinas = rows.reduce((s, v) => s + ladoMaquina(v, 'venda').qtd, 0);
+  const atraso = lado => { const x = soma(lado, 'vencido'); return x ? ` · <b style="color:var(--red)">${brl(x)} vencido</b>` : ''; };
   const kpi = (nome, valor, pe, hero) => `<div class="kpi ${hero ? 'hero' : ''}"><p class="kpi-label">${nome}</p><p class="kpi-value">${brl(valor)}</p><div class="kpi-foot">${pe}</div></div>`;
   document.getElementById('vmKpis').innerHTML =
     kpi('Lucro bruto', vendido - comprado, 'vendas − compras', true) +
     kpi('Total vendido', vendido, `${rows.length} venda(s) · ${maquinas} máquina(s)`) +
     kpi('Total comprado', comprado, 'custo das máquinas') +
-    kpi('A receber', soma('venda', 'falta'), 'dos clientes') +
-    kpi('A pagar', soma('compra', 'falta'), 'ao fornecedor');
+    kpi('A receber', soma('venda', 'falta'), 'dos clientes' + atraso('venda')) +
+    kpi('A pagar', soma('compra', 'falta'), 'ao fornecedor' + atraso('compra'));
   const pode = can('maquinas', 'editar');
   const preco = l => `${brl(l.total)}${l.total ? `<div class="muted">${l.qtd > 1 ? `${l.qtd} × ${brl(l.unit)}<br>` : ''}${l.entrada && l.resto ? `Entrada ${brl(l.entrada)}<br>${l.parcelas}x de ${brl(l.resto / l.parcelas)}` : condicaoMaquina(l)}</div>` : ''}`;
   const pagamento = (v, lado) => {
     const l = ladoMaquina(v, lado);
     if (!l.total) return '<span class="muted">—</span>';
-    const b = (n, sinal, off, dica) => pode ? `<button class="ibtn" ${off ? 'disabled style="opacity:.35"' : ''} title="${dica}" aria-label="${dica}" onclick="marcarParcela('${v.id}','${lado}',${n})">${sinal}</button>` : '';
     const entrada = !l.entrada ? '' : `<div><label class="muted" style="display:inline-flex;align-items:center;gap:5px;white-space:nowrap"><input type="checkbox" ${l.entradaPaga ? 'checked' : ''} ${pode ? '' : 'disabled'} onchange="marcarEntrada('${v.id}','${lado}',this)"> Entrada</label></div>`;
-    const parcelas = !l.resto ? '' : `<div style="white-space:nowrap">${b(-1, '−', l.pagas <= 0, 'Desmarcar uma parcela paga')}<span class="muted">${l.pagas}/${l.parcelas}</span>${b(1, '+', l.pagas >= l.parcelas, 'Marcar mais uma parcela paga')}</div>`;
+    const parcelas = !l.resto ? '' : `<div class="muted" style="white-space:nowrap">${l.pagas}/${l.parcelas} parcelas${l.proxima ? `<br>Próx.: <span ${l.proxima.venc < today() ? 'class="val-out"' : ''}>${fmtDate(l.proxima.venc)}</span>` : ''}</div>
+      <button class="ibtn" style="margin-left:-7px;color:var(--teal-dark)" onclick="formParcelas('${v.id}','${lado}')">Ver parcelas</button>`;
     return `<span class="tag ${l.status}">${SIT_VM[l.status]}</span>${entrada}${parcelas}`;
   };
   el.innerHTML = rows.length ? `<div class="tbl-wrap"><table>
-    <thead><tr><th>Venda</th><th>Instalação</th>${multi ? '<th>Empresa</th>' : ''}<th>Máquina / observação</th><th class="num">Qtd.</th><th class="num">Compra</th><th>Pago ao fornecedor</th><th class="num">Venda</th><th>Recebido do cliente</th><th class="num">Lucro</th><th></th></tr></thead>
+    <thead><tr><th>Venda / instalação</th><th>Máquina / observação</th><th class="num">Qtd.</th><th class="num">Compra</th><th>Pago ao fornecedor</th><th class="num">Venda</th><th>Recebido do cliente</th><th class="num">Lucro</th><th></th></tr></thead>
     <tbody>${rows.map(v => {
       const c = ladoMaquina(v, 'compra'), d = ladoMaquina(v, 'venda'), lucro = d.total - c.total;
-      return `<tr><td>${fmtDate(v.data_venda)}</td><td>${v.data_instalacao ? fmtDate(v.data_instalacao) : '<span class="muted">A definir</span>'}</td>${multi ? `<td>${esc(nomeEmpresa(v.empresa_id))}</td>` : ''}
-        <td>${v.maquina ? `<b>${esc(v.maquina)}</b>` : ''}${v.observacao ? `<div class="muted" style="white-space:pre-line">${esc(v.observacao)}</div>` : v.maquina ? '' : '—'}</td>
+      return `<tr><td style="white-space:nowrap">${fmtDate(v.data_venda)}<div class="muted">Inst.: ${v.data_instalacao ? fmtDate(v.data_instalacao) : 'a definir'}</div></td>
+        <td>${multi ? `<div class="muted">${esc(nomeEmpresa(v.empresa_id))}</div>` : ''}${v.maquina ? `<b>${esc(v.maquina)}</b>` : ''}${v.observacao ? `<div class="muted" style="white-space:pre-line">${esc(v.observacao)}</div>` : v.maquina ? '' : '—'}</td>
         <td class="num">${d.qtd}</td>
         <td class="num">${preco(c)}</td><td>${pagamento(v, 'compra')}</td>
         <td class="num">${preco(d)}</td><td>${pagamento(v, 'venda')}</td>
         <td class="num ${lucro < 0 ? 'val-out' : 'val-in'}">${brl(lucro)}</td>
-        <td class="acts">${pode ? `<button class="ibtn" onclick="formMaquina('${v.id}')">Editar</button>` : ''}${can('maquinas', 'excluir') ? `<button class="ibtn danger" onclick="excluirMaquina('${v.id}')">Excluir</button>` : ''}</td></tr>`;
+        <td class="acts">${pode ? `<button class="ibtn" onclick="formMaquina('${v.id}')">Editar</button><br>` : ''}${can('maquinas', 'excluir') ? `<button class="ibtn danger" onclick="excluirMaquina('${v.id}')">Excluir</button>` : ''}</td></tr>`;
     }).join('')}</tbody></table></div>` : `<p class="empty">${escopo(D.vendas_maquinas).length ? 'Nenhuma venda encontrada com esses filtros.' : 'Nenhuma venda de máquina registrada ainda.'}</p>`;
 }
 function formMaquina(id) {
   const v = id ? vendaMaquina(id) : null;
-  const lado = (l, titulo, verbo, recebido) => `<div class="sub-box" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,115px),1fr));align-items:end">
+  const lado = (l, titulo, recebido) => `<div class="sub-box" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,115px),1fr));align-items:end">
       <div class="fld"><label>Preço de ${titulo} (cada)</label><input name="preco_${l}" type="number" step="0.01" min="0" required value="${v ? num(v['preco_' + l]).toFixed(2) : ''}"></div>
       <div class="fld"><label>Entrada (R$)</label><input name="entrada_${l}" type="number" step="0.01" min="0" value="${v && num(v['entrada_' + l]) ? num(v['entrada_' + l]).toFixed(2) : ''}" placeholder="Sem entrada"></div>
       <div class="fld"><label>Nº de parcelas</label><input name="parcelas_${l}" type="number" step="1" min="1" max="360" required value="${v ? v['parcelas_' + l] : 1}"></div>
-      <div class="fld"><label>Parcelas ${verbo}</label><input name="pagas_${l}" type="number" step="1" min="0" max="360" required value="${v ? v['pagas_' + l] : 0}"></div>
+      <div class="fld"><label>1º vencimento</label><input name="venc_${l}" type="date" required value="${v ? parcelasMaquina(v, l, 0)[0].venc : addMonths(today(), 1)}" oninput="this.dataset.touched=1"></div>
       <label class="check" style="grid-column:1/-1"><input type="checkbox" name="entrada_paga_${l}" ${v && v['entrada_paga_' + l] === false ? '' : 'checked'}> Entrada já ${recebido}</label>
       <p class="hint" id="vmResumo_${l}"></p></div>`;
   openModal(v ? 'Editar venda de máquina' : 'Nova venda de máquina', `
-    <form id="mform" onsubmit="return salvarMaquina(event, ${v ? `'${v.id}'` : 'null'})" oninput="resumoMaquina()">
+    <form id="mform" onsubmit="return salvarMaquina(event, ${v ? `'${v.id}'` : 'null'})" data-id="${v?.id || ''}" oninput="resumoMaquina()">
       <div class="form-grid">
-        <div class="fld"><label>Data da venda</label><input name="data_venda" type="date" required value="${v?.data_venda || today()}"></div>
+        <div class="fld"><label>Data da venda</label><input name="data_venda" type="date" required value="${v?.data_venda || today()}" ${v ? '' : 'onchange="sugereVencimentos(this)"'}></div>
         <div class="fld"><label>Data da instalação</label><input name="data_instalacao" type="date" value="${v?.data_instalacao || ''}"></div>
         <div class="fld"><label>Empresa</label><select name="empresa_id" required>${empresaOpts(v ? v.empresa_id : (empresaAtual || D.empresas[0]?.id))}</select></div>
         <div class="fld"><label>Quantidade de máquinas</label><input name="quantidade" type="number" step="1" min="1" max="9999" required value="${v?.quantidade ?? 1}"></div>
         <div class="fld full"><label>Máquina (opcional)</label><input name="maquina" maxlength="160" value="${esc(v?.maquina)}" placeholder="Ex.: Lavadora 10 kg"></div>
-        ${lado('compra', 'compra', 'pagas', 'paga ao fornecedor')}
-        ${lado('venda', 'venda', 'recebidas', 'recebida do cliente')}
+        ${lado('compra', 'compra', 'paga ao fornecedor')}
+        ${lado('venda', 'venda', 'recebida do cliente')}
         <div class="fld full"><label>Observação</label><textarea name="observacao" rows="3" maxlength="1000" placeholder="Quem comprou ou qualquer anotação">${esc(v?.observacao)}</textarea></div>
       </div>
       <div class="modal-foot"><button type="button" class="btn ghost" onclick="closeModal()">Cancelar</button><button class="btn">${v ? 'Salvar' : 'Registrar venda'}</button></div>
     </form>`);
   resumoMaquina();
 }
+// numa venda nova, o 1º vencimento acompanha a data da venda (um mês depois) até a pessoa escolher outro
+function sugereVencimentos(inp) {
+  if (!inp.value) return;
+  for (const l of ['compra', 'venda']) { const x = inp.form['venc_' + l]; if (!x.dataset.touched) x.value = addMonths(inp.value, 1); }
+  resumoMaquina();
+}
 function lerFormMaquina(form) {
-  const v = Object.fromEntries(new FormData(form));
+  const v = Object.fromEntries(new FormData(form)), antes = vendaMaquina(form.dataset.id);
   const row = {
     data_venda: v.data_venda, data_instalacao: v.data_instalacao || null, empresa_id: v.empresa_id, quantidade: num(v.quantidade),
     maquina: v.maquina.trim() || null, observacao: v.observacao.trim() || null
   };
   for (const l of ['compra', 'venda']) {
-    for (const c of ['preco_', 'entrada_', 'parcelas_', 'pagas_']) row[c + l] = num(v[c + l]);
+    for (const c of ['preco_', 'entrada_', 'parcelas_']) row[c + l] = num(v[c + l]);
     row['entrada_paga_' + l] = !!v['entrada_paga_' + l];
+    // mantém o que já foi marcado; só refaz as datas se o 1º vencimento mudou
+    const atuais = antes ? parcelasMaquina(antes, l, 0) : [], primeira = v['venc_' + l] || addMonths(v.data_venda || today(), 1), mesma = atuais[0]?.venc === primeira;
+    const n = Math.min(360, Math.max(1, Math.floor(row['parcelas_' + l])));
+    row['parc_' + l] = Array.from({ length: n }, (_, i) => ({ venc: mesma && atuais[i] ? atuais[i].venc : addMonths(primeira, i), pago: !!atuais[i]?.pago, data: atuais[i]?.data || null }));
+    row['pagas_' + l] = row['parc_' + l].filter(p => p.pago).length;
   }
   return row;
 }
@@ -1353,14 +1388,14 @@ function resumoMaquina() {
     const d = ladoMaquina(row, l);
     f['entrada_paga_' + l].closest('label').style.display = row['entrada_' + l] ? '' : 'none';
     document.getElementById('vmResumo_' + l).innerHTML = !d.total ? '' : row['entrada_' + l] > d.total ? '<span class="err-msg">A entrada é maior que o total.</span>'
-      : `Total: <b>${brl(d.total)}</b>${d.qtd > 1 ? ` (${d.qtd} × ${brl(d.unit)})` : ''} · ${condicaoMaquina(d)}`;
+      : `Total: <b>${brl(d.total)}</b>${d.qtd > 1 ? ` (${d.qtd} × ${brl(d.unit)})` : ''} · ${condicaoMaquina(d)}${d.lista.length ? ` · ${d.lista.length > 1 ? `de ${fmtDate(d.lista[0].venc)} a ${fmtDate(d.lista.at(-1).venc)}` : `vence em ${fmtDate(d.lista[0].venc)}`}` : ''}`;
   }
 }
 function salvarMaquina(ev, id) {
   ev.preventDefault();
-  const row = lerFormMaquina(ev.target);
+  const row = lerFormMaquina(ev.target), antes = id ? vendaMaquina(id) : null;
   for (const l of ['compra', 'venda']) {
-    if (row['pagas_' + l] > row['parcelas_' + l]) { alert(`Na ${l}, as parcelas já pagas não podem passar do total de parcelas.`); return false; }
+    if (antes && parcelasMaquina(antes, l, 0).slice(row['parcelas_' + l]).some(p => p.pago)) { alert(`Na ${l}, há parcelas já marcadas como pagas além da ${row['parcelas_' + l]}ª. Desmarque-as em "Ver parcelas" antes de diminuir.`); return false; }
     if (row['entrada_' + l] > Math.round(row['preco_' + l] * row.quantidade * 100) / 100) { alert(`Na ${l}, a entrada não pode ser maior que o total.`); return false; }
   }
   run(() => id ? DB().update('vendas_maquinas', id, row) : DB().insert('vendas_maquinas', [row]), id ? 'Venda atualizada' : 'Venda registrada');
@@ -1371,11 +1406,49 @@ async function marcarEntrada(id, lado, chk) {
   const ok = await run(() => DB().update('vendas_maquinas', id, { ['entrada_paga_' + lado]: paga }), paga ? (lado === 'venda' ? 'Entrada recebida' : 'Entrada paga') : 'Entrada em aberto');
   if (!ok) chk.checked = !paga;
 }
-function marcarParcela(id, lado, delta) {
+// parcelas de um lado: vencimento, caixinha de pago e data do pagamento
+function formParcelas(id, lado) {
   const v = vendaMaquina(id); if (!v) return;
-  const l = ladoMaquina(v, lado), n = l.pagas + delta;
-  if (n < 0 || n > l.parcelas) return;
-  run(() => DB().update('vendas_maquinas', id, { ['pagas_' + lado]: n }), `${lado === 'venda' ? 'Recebido' : 'Pago'}: ${n}/${l.parcelas}`);
+  const l = ladoMaquina(v, lado), pode = can('maquinas', 'editar'), dis = pode ? '' : 'disabled', feito = lado === 'venda' ? 'Recebida' : 'Paga';
+  openModal(lado === 'venda' ? 'Parcelas a receber do cliente' : 'Parcelas a pagar ao fornecedor', `
+    <p class="muted" style="margin-top:0">${esc([v.maquina, v.observacao].filter(Boolean).join(' · ') || 'Venda de ' + fmtDate(v.data_venda))}<br>Total ${brl(l.total)} · ${condicaoMaquina(l)}</p>
+    <form id="mform" onsubmit="return salvarParcelas(event, '${v.id}', '${lado}')" oninput="resumoParcelas()">
+      <div class="tbl-wrap"><table class="vm-tbl">
+        <thead><tr><th>${feito}</th><th>Parcela</th><th>Vencimento</th><th>Data do pagamento</th></tr></thead>
+        <tbody>${l.entrada ? `<tr><td><input type="checkbox" name="entrada" data-valor="${l.entrada}" aria-label="Entrada: ${feito}" ${l.entradaPaga ? 'checked' : ''} ${dis}></td><td><b>Entrada</b><div class="muted">${brl(l.entrada)}</div></td><td class="muted">Na venda</td><td></td></tr>` : ''}
+        ${l.lista.map((p, i) => `<tr class="vm-parc"><td><input type="checkbox" class="pago" data-valor="${p.valor}" aria-label="Parcela ${i + 1}: ${feito}" ${p.pago ? 'checked' : ''} ${dis} onchange="ticarParcela(this)"></td>
+          <td><b>${i + 1}/${l.parcelas}</b><div class="muted">${brl(p.valor)}</div></td>
+          <td><input type="date" class="venc" required aria-label="Vencimento da parcela ${i + 1}" value="${p.venc}" ${dis}><div class="err-msg atraso" style="font-size:11px"></div></td>
+          <td class="pg" style="${p.pago ? '' : 'visibility:hidden'}"><input type="date" class="data" aria-label="Data do pagamento da parcela ${i + 1}" value="${p.data || ''}" ${dis}></td></tr>`).join('')}</tbody>
+      </table></div>
+      <div class="totals" id="vmParcTotais"></div>
+      <div class="modal-foot"><button type="button" class="btn ghost" onclick="closeModal()">${pode ? 'Cancelar' : 'Fechar'}</button>${pode ? '<button class="btn">Salvar</button>' : ''}</div>
+    </form>`);
+  resumoParcelas();
+}
+function ticarParcela(chk) {
+  const d = chk.closest('tr').querySelector('.data');
+  d.closest('td').style.visibility = chk.checked ? '' : 'hidden';
+  d.value = chk.checked ? today() : '';
+  resumoParcelas();
+}
+function resumoParcelas() {
+  const f = document.getElementById('mform'); if (!f) return;
+  let pago = 0, falta = 0;
+  f.querySelectorAll('input[type=checkbox]').forEach(c => { if (c.checked) pago += num(c.dataset.valor); else falta += num(c.dataset.valor); });
+  f.querySelectorAll('.vm-parc').forEach(tr => { const x = tr.querySelector('.venc').value; tr.querySelector('.atraso').textContent = x && x < today() && !tr.querySelector('.pago').checked ? 'Vencida' : ''; });
+  document.getElementById('vmParcTotais').innerHTML = `<span>Pago: <b class="val-in">${brl(pago)}</b></span><span>Falta: <b>${brl(falta)}</b></span>`;
+}
+function salvarParcelas(ev, id, lado) {
+  ev.preventDefault();
+  const f = ev.target, parc = [...f.querySelectorAll('.vm-parc')].map(tr => {
+    const pago = tr.querySelector('.pago').checked;
+    return { venc: tr.querySelector('.venc').value, pago, data: pago ? tr.querySelector('.data').value || null : null };
+  });
+  const row = { ['parc_' + lado]: parc, ['parcelas_' + lado]: parc.length, ['pagas_' + lado]: parc.filter(p => p.pago).length };
+  if (f.entrada) row['entrada_paga_' + lado] = f.entrada.checked;
+  run(() => DB().update('vendas_maquinas', id, row), 'Parcelas atualizadas');
+  return false;
 }
 function excluirMaquina(id) {
   const v = vendaMaquina(id); if (!v) return;
