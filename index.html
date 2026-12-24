@@ -76,6 +76,7 @@
   .lvc-status.pendente { background: var(--amber-soft); color: #8F5A16; }
   .lvc-status.pago { background: var(--teal-soft); color: var(--teal-dark); }
   .lvc-status.vencida { background: var(--red-soft); color: var(--red); }
+  .lvc-status.parcial { background: #E6EEF8; color: #2C5A8C; }
   .lvc-bar-row { margin-bottom: 10px; }
   .lvc-bar-track { height: 8px; background: #EEF3F0; border-radius: 999px; }
   .lvc-bar-fill { height: 100%; border-radius: 999px; }
@@ -160,6 +161,7 @@ const FORMAS_PAGAMENTO = ['Dinheiro', 'Cartão', 'Pix', 'Ficha/Token'];
 
 let transactions = [];
 let contas = [];
+let vendas = [];
 let tab = 'painel';
 let saveErr = false;
 let filtroFluxoMes = 'todos';
@@ -172,6 +174,8 @@ let editingTxId = null;
 let editingTxGrupo = null;
 let editingContaId = null;
 let editingContaGrupo = null;
+let filtroVendas = 'todas';
+let editingVendaId = null;
 
 // trata Receitas como um "grupo único" para reaproveitar a mesma UI de Categoria + Subcategoria
 function gruposParaTipo(tipoTx) {
@@ -218,6 +222,7 @@ const ICONS = {
   drop: '<svg class="lvc-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2.69s-5.5 6.16-5.5 10.31a5.5 5.5 0 0 0 11 0C17.5 8.85 12 2.69 12 2.69z"/></svg>',
   edit: '<svg class="lvc-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>',
   close: '<svg class="lvc-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
+  machine: '<svg class="lvc-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="2" width="16" height="20" rx="2"/><circle cx="12" cy="14" r="4.5"/><line x1="8" y1="6" x2="8.01" y2="6"/><line x1="12" y1="6" x2="16" y2="6"/></svg>',
   tag: '<svg class="lvc-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41 11 3.83A2 2 0 0 0 9.59 3.2L4 3a1 1 0 0 0-1 1l.2 5.59a2 2 0 0 0 .58 1.41l9.59 9.59a2 2 0 0 0 2.83 0l4.39-4.39a2 2 0 0 0 0-2.83Z"/><circle cx="7.5" cy="7.5" r="1.3" fill="currentColor" stroke="none"/></svg>'
 };
 
@@ -227,11 +232,12 @@ async function loadData() {
     if (error) throw error;
     transactions = Array.isArray(data.transactions) ? data.transactions : [];
     contas = Array.isArray(data.contas) ? data.contas : [];
+    vendas = Array.isArray(data.vendas) ? data.vendas : [];
     if (data.categorias && Array.isArray(data.categorias.receitas) && Array.isArray(data.categorias.despesas)) {
       receitaCategorias = data.categorias.receitas;
       despesaGrupos = data.categorias.despesas;
     }
-    lastSyncedJSON = JSON.stringify({ transactions, contas });
+    lastSyncedJSON = JSON.stringify({ transactions, contas, vendas });
     saveErr = false;
   } catch (e) {
     console.error('Erro ao carregar dados do Supabase', e);
@@ -244,11 +250,12 @@ async function loadData() {
     .on('postgres_changes', { event: '*', schema: 'public', table: TABLE, filter: 'id=eq.1' }, payload => {
       const data = payload.new;
       if (!data) return;
-      const incomingJSON = JSON.stringify({ transactions: data.transactions || [], contas: data.contas || [] });
+      const incomingJSON = JSON.stringify({ transactions: data.transactions || [], contas: data.contas || [], vendas: data.vendas || [] });
       if (incomingJSON === lastSyncedJSON) return; // evita re-render ao ecoar nossa própria escrita
       lastSyncedJSON = incomingJSON;
       transactions = Array.isArray(data.transactions) ? data.transactions : [];
       contas = Array.isArray(data.contas) ? data.contas : [];
+      vendas = Array.isArray(data.vendas) ? data.vendas : [];
       if (data.categorias && Array.isArray(data.categorias.receitas) && Array.isArray(data.categorias.despesas)) {
         receitaCategorias = data.categorias.receitas;
         despesaGrupos = data.categorias.despesas;
@@ -260,10 +267,10 @@ async function loadData() {
 }
 
 async function persist() {
-  const payload = { transactions, contas };
+  const payload = { transactions, contas, vendas };
   lastSyncedJSON = JSON.stringify(payload);
   try {
-    const { error } = await sb.from(TABLE).upsert({ id: 1, transactions, contas, categorias: { receitas: receitaCategorias, despesas: despesaGrupos } });
+    const { error } = await sb.from(TABLE).upsert({ id: 1, transactions, contas, vendas, categorias: { receitas: receitaCategorias, despesas: despesaGrupos } });
     if (error) throw error;
     saveErr = false;
   } catch (e) {
@@ -349,6 +356,65 @@ function saveEditConta(id, data) {
   persist();
   renderTab();
 }
+// ---------- Vendas de máquinas ----------
+function valorParcela(preco, n) { return (Number(preco) || 0) / Math.max(1, Number(n) || 1); }
+function statusPag(pagas, total) {
+  const t = Math.max(1, Number(total) || 1);
+  const p = Number(pagas) || 0;
+  if (p >= t) return 'pago';
+  if (p > 0) return 'parcial';
+  return 'pendente';
+}
+function labelStatusPag(st) { return st === 'pago' ? 'Pago' : st === 'parcial' ? 'Parcial' : 'Pendente'; }
+function addVenda(v) {
+  vendas = [{ ...v, id: uid('vd'), pagasCompra: 0, pagasVenda: 0 }, ...vendas];
+  persist();
+}
+function deleteVenda(id) {
+  if (!confirm('Excluir esta venda? Essa ação não pode ser desfeita.')) return;
+  vendas = vendas.filter(v => v.id !== id);
+  persist();
+  renderTab();
+}
+function startEditVenda(id) { editingVendaId = id; renderTab(); }
+function cancelEditVenda() { editingVendaId = null; renderTab(); }
+function saveEditVenda(id, data) {
+  vendas = vendas.map(v => {
+    if (v.id !== id) return v;
+    const novo = { ...v, ...data };
+    // se o nº de parcelas diminuiu, não deixa "pagas" passar do total
+    novo.pagasCompra = Math.min(Number(novo.pagasCompra) || 0, novo.parcelasCompra);
+    novo.pagasVenda = Math.min(Number(novo.pagasVenda) || 0, novo.parcelasVenda);
+    return novo;
+  });
+  editingVendaId = null;
+  persist();
+  renderTab();
+}
+function ajustarPagas(id, lado, delta) {
+  vendas = vendas.map(v => {
+    if (v.id !== id) return v;
+    const campo = lado === 'venda' ? 'pagasVenda' : 'pagasCompra';
+    const total = Math.max(1, Number(lado === 'venda' ? v.parcelasVenda : v.parcelasCompra) || 1);
+    const novo = Math.min(total, Math.max(0, (Number(v[campo]) || 0) + delta));
+    return { ...v, [campo]: novo };
+  });
+  persist();
+  renderTab();
+}
+function computeVendasTotals(lista) {
+  let totalVenda = 0, totalCompra = 0, aReceber = 0, aPagar = 0;
+  lista.forEach(v => {
+    const pv = Number(v.precoVenda) || 0, pc = Number(v.precoCompra) || 0;
+    const nv = Math.max(1, Number(v.parcelasVenda) || 1), nc = Math.max(1, Number(v.parcelasCompra) || 1);
+    totalVenda += pv; totalCompra += pc;
+    aReceber += pv - (pv / nv) * Math.min(nv, Number(v.pagasVenda) || 0);
+    aPagar += pc - (pc / nc) * Math.min(nc, Number(v.pagasCompra) || 0);
+  });
+  const r = x => Math.round(x * 100) / 100;
+  return { totalVenda: r(totalVenda), totalCompra: r(totalCompra), lucro: r(totalVenda - totalCompra), aReceber: r(aReceber), aPagar: r(aPagar) };
+}
+
 function settleConta(id) {
   const conta = contas.find(c => c.id === id);
   if (!conta) return;
@@ -529,6 +595,7 @@ function render() {
       <button class="lvc-navbtn ${tab==='painel'?'active':''}" data-tab="painel">${ICONS.wallet} Painel</button>
       <button class="lvc-navbtn ${tab==='fluxo'?'active':''}" data-tab="fluxo">${ICONS.receipt} Fluxo de caixa</button>
       <button class="lvc-navbtn ${tab==='contas'?'active':''}" data-tab="contas">${ICONS.calendar} Contas a lançar</button>
+      <button class="lvc-navbtn ${tab==='vendas'?'active':''}" data-tab="vendas">${ICONS.machine} Vendas de máquinas</button>
       <button class="lvc-navbtn ${tab==='relatorio'?'active':''}" data-tab="relatorio">${ICONS.trend} Relatório</button>
     </div>
     <div id="tabContent"></div>
@@ -545,7 +612,7 @@ function render() {
 }
 
 function exportBackup() {
-  const data = JSON.stringify({ transactions, contas }, null, 2);
+  const data = JSON.stringify({ transactions, contas, vendas }, null, 2);
   const blob = new Blob([data], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -569,6 +636,7 @@ function importBackup(e) {
       if (!ok) return;
       transactions = data.transactions;
       contas = data.contas;
+      vendas = Array.isArray(data.vendas) ? data.vendas : vendas;
       persist();
       render();
     } catch (err) {
@@ -746,6 +814,7 @@ function renderTab() {
   if (tab === 'painel') content.innerHTML = renderPainel();
   else if (tab === 'fluxo') content.innerHTML = renderFluxo();
   else if (tab === 'contas') content.innerHTML = renderContas();
+  else if (tab === 'vendas') content.innerHTML = renderVendas();
   else content.innerHTML = renderRelatorio();
   attachTabEvents();
 }
@@ -1010,6 +1079,116 @@ function renderContas() {
   `;
 }
 
+const VENDA_INPUT_STYLE = 'width:100%;min-width:84px;padding:6px 7px;border:1px solid var(--teal);border-radius:7px;font-family:Inter;font-size:13px';
+
+function vendaPagCell(v, lado) {
+  const total = Math.max(1, Number(lado === 'venda' ? v.parcelasVenda : v.parcelasCompra) || 1);
+  const pagas = Number(lado === 'venda' ? v.pagasVenda : v.pagasCompra) || 0;
+  const st = statusPag(pagas, total);
+  return `
+    <span class="lvc-status ${st}">${labelStatusPag(st)}</span>
+    <div style="font-size:11.5px;color:var(--ink-soft);margin-top:5px;display:flex;align-items:center;gap:5px;white-space:nowrap">
+      <button type="button" class="lvc-iconbtn" data-vpay="${v.id}|${lado}|-1" title="Desfazer uma parcela paga" style="padding:1px 8px;border:1px solid var(--line)">−</button>
+      <span>${pagas}/${total}</span>
+      <button type="button" class="lvc-iconbtn ok" data-vpay="${v.id}|${lado}|1" title="Marcar mais uma parcela como paga" style="padding:1px 8px;border:1px solid var(--line)">+</button>
+    </div>`;
+}
+
+function renderVendas() {
+  let lista = [...vendas];
+  if (filtroVendas === 'receber') lista = lista.filter(v => statusPag(v.pagasVenda, v.parcelasVenda) !== 'pago');
+  if (filtroVendas === 'pagar') lista = lista.filter(v => statusPag(v.pagasCompra, v.parcelasCompra) !== 'pago');
+  if (filtroVendas === 'quitadas') lista = lista.filter(v => statusPag(v.pagasVenda, v.parcelasVenda) === 'pago' && statusPag(v.pagasCompra, v.parcelasCompra) === 'pago');
+  lista.sort((a, b) => (b.dataVenda || '').localeCompare(a.dataVenda || ''));
+  const tot = computeVendasTotals(lista);
+
+  return `
+    <form class="lvc-form" id="formVenda">
+      <p class="lvc-section-title">${ICONS.plus.replace('currentColor','var(--teal)')} Nova venda de máquina</p>
+      <div class="lvc-formgrid">
+        <div class="lvc-field lvc-span2"><label>Máquina (opcional)</label><input type="text" name="maquina" placeholder="Ex.: Lavadora 15kg, Secadora 25kg..."></div>
+        <div class="lvc-field"><label>Data da venda</label><input type="date" name="dataVenda" value="${todayISO()}" required></div>
+        <div class="lvc-field"><label>Data da instalação</label><input type="date" name="dataInstalacao"></div>
+        <div class="lvc-field"><label>Preço de compra (R$)</label><input type="number" name="precoCompra" min="0" step="0.01" placeholder="0,00"></div>
+        <div class="lvc-field"><label>Parcelas da compra</label><input type="number" name="parcelasCompra" min="1" step="1" value="1"></div>
+        <div class="lvc-field"><label>Preço de venda (R$)</label><input type="number" name="precoVenda" min="0" step="0.01" placeholder="0,00" required></div>
+        <div class="lvc-field"><label>Parcelas da venda</label><input type="number" name="parcelasVenda" min="1" step="1" value="1"></div>
+        <div class="lvc-field lvc-span2"><label>Observação</label><input type="text" name="obs" placeholder="Quem comprou, telefone, combinados..."></div>
+      </div>
+      <button class="lvc-btn" type="submit">${ICONS.plus} Registrar venda</button>
+    </form>
+    <div class="lvc-grid">
+      <div class="lvc-card"><p class="lvc-card-label">Total vendido</p><p class="lvc-card-value">${formatBRL(tot.totalVenda)}</p></div>
+      <div class="lvc-card"><p class="lvc-card-label">Total comprado</p><p class="lvc-card-value">${formatBRL(tot.totalCompra)}</p></div>
+      <div class="lvc-card"><p class="lvc-card-label">Lucro bruto</p><p class="lvc-card-value" style="color:${tot.lucro>=0?'var(--teal-dark)':'var(--red)'}">${formatBRL(tot.lucro)}</p></div>
+      <div class="lvc-card"><p class="lvc-card-label">A receber dos clientes</p><p class="lvc-card-value">${formatBRL(tot.aReceber)}</p></div>
+      <div class="lvc-card"><p class="lvc-card-label">A pagar ao fornecedor</p><p class="lvc-card-value">${formatBRL(tot.aPagar)}</p></div>
+    </div>
+    <div class="lvc-toolbar">
+      <div class="lvc-field" style="min-width:210px">
+        <select id="filtroVendas">
+          <option value="todas" ${filtroVendas==='todas'?'selected':''}>Todas as vendas</option>
+          <option value="receber" ${filtroVendas==='receber'?'selected':''}>Cliente ainda deve</option>
+          <option value="pagar" ${filtroVendas==='pagar'?'selected':''}>Ainda devo ao fornecedor</option>
+          <option value="quitadas" ${filtroVendas==='quitadas'?'selected':''}>Totalmente quitadas</option>
+        </select>
+      </div>
+    </div>
+    <div class="lvc-table-wrap">
+      <table class="lvc-table">
+        <thead><tr><th>Venda</th><th>Instalação</th><th>Máquina</th><th>Compra</th><th>Venda</th><th>Lucro</th><th>Cliente pagou</th><th>Paguei fornecedor</th><th>Observação</th><th></th></tr></thead>
+        <tbody>
+          ${lista.length === 0 ? `<tr><td colspan="10" style="color:var(--ink-soft);text-align:center;padding:20px">Nenhuma venda registrada.</td></tr>` :
+            lista.map(v => {
+              const nc = Math.max(1, Number(v.parcelasCompra) || 1), nv = Math.max(1, Number(v.parcelasVenda) || 1);
+              const lucro = (Number(v.precoVenda) || 0) - (Number(v.precoCompra) || 0);
+              if (v.id === editingVendaId) {
+                return `
+                <tr style="background:#FAFBFA">
+                  <td><input type="date" id="ev-dataVenda-${v.id}" value="${esc(v.dataVenda || '')}" style="${VENDA_INPUT_STYLE};width:130px"></td>
+                  <td><input type="date" id="ev-dataInstalacao-${v.id}" value="${esc(v.dataInstalacao || '')}" style="${VENDA_INPUT_STYLE};width:130px"></td>
+                  <td><input type="text" id="ev-maquina-${v.id}" value="${esc(v.maquina || '')}" style="${VENDA_INPUT_STYLE}"></td>
+                  <td>
+                    <input type="number" id="ev-precoCompra-${v.id}" value="${Number(v.precoCompra) || 0}" min="0" step="0.01" style="${VENDA_INPUT_STYLE};margin-bottom:4px" title="Preço de compra">
+                    <input type="number" id="ev-parcelasCompra-${v.id}" value="${nc}" min="1" step="1" style="${VENDA_INPUT_STYLE}" title="Parcelas da compra">
+                  </td>
+                  <td>
+                    <input type="number" id="ev-precoVenda-${v.id}" value="${Number(v.precoVenda) || 0}" min="0" step="0.01" style="${VENDA_INPUT_STYLE};margin-bottom:4px" title="Preço de venda">
+                    <input type="number" id="ev-parcelasVenda-${v.id}" value="${nv}" min="1" step="1" style="${VENDA_INPUT_STYLE}" title="Parcelas da venda">
+                  </td>
+                  <td style="color:var(--ink-soft)">—</td>
+                  <td style="font-size:12px;color:var(--ink-soft)">${Number(v.pagasVenda) || 0}/${nv}</td>
+                  <td style="font-size:12px;color:var(--ink-soft)">${Number(v.pagasCompra) || 0}/${nc}</td>
+                  <td><input type="text" id="ev-obs-${v.id}" value="${esc(v.obs || '')}" style="${VENDA_INPUT_STYLE};min-width:160px"></td>
+                  <td style="white-space:nowrap">
+                    <button class="lvc-iconbtn ok" data-save-venda="${v.id}" title="Salvar">${ICONS.check}</button>
+                    <button class="lvc-iconbtn" data-cancel-venda="1" title="Cancelar">${ICONS.close}</button>
+                  </td>
+                </tr>`;
+              }
+              return `
+              <tr>
+                <td>${formatDateBR(v.dataVenda)}</td>
+                <td>${v.dataInstalacao ? formatDateBR(v.dataInstalacao) : '—'}</td>
+                <td>${esc(v.maquina) || '—'}</td>
+                <td>${formatBRL(v.precoCompra)}<div style="font-size:11.5px;color:var(--ink-soft)">${nc}x de ${formatBRL(valorParcela(v.precoCompra, nc))}</div></td>
+                <td>${formatBRL(v.precoVenda)}<div style="font-size:11.5px;color:var(--ink-soft)">${nv}x de ${formatBRL(valorParcela(v.precoVenda, nv))}</div></td>
+                <td class="lvc-amt ${lucro>=0?'entrada':'saida'}">${formatBRL(lucro)}</td>
+                <td>${vendaPagCell(v, 'venda')}</td>
+                <td>${vendaPagCell(v, 'compra')}</td>
+                <td style="max-width:220px;white-space:normal">${esc(v.obs) || '—'}</td>
+                <td style="white-space:nowrap">
+                  <button class="lvc-iconbtn ok" data-edit-venda="${v.id}" title="Editar">${ICONS.edit}</button>
+                  <button class="lvc-iconbtn" data-del-venda="${v.id}" title="Excluir">${ICONS.trash}</button>
+                </td>
+              </tr>`;
+            }).join('')}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
 function renderRelatorio() {
   const map = {};
   transactions.forEach(t => {
@@ -1179,6 +1358,51 @@ function attachTabEvents() {
       const selGrupoContaEd = document.getElementById(`editGrupoConta-${editingContaId}`);
       if (selGrupoContaEd) selGrupoContaEd.addEventListener('change', () => { editingContaGrupo = selGrupoContaEd.value; renderTab(); });
     }
+  }
+  if (tab === 'vendas') {
+    const formV = document.getElementById('formVenda');
+    formV.addEventListener('submit', e => {
+      e.preventDefault();
+      const fd = new FormData(formV);
+      const precoVenda = Number(fd.get('precoVenda'));
+      if (!fd.get('dataVenda') || !precoVenda || precoVenda <= 0) { alert('Informe a data e o preço de venda.'); return; }
+      addVenda({
+        maquina: (fd.get('maquina') || '').trim(),
+        dataVenda: fd.get('dataVenda'),
+        dataInstalacao: fd.get('dataInstalacao') || '',
+        precoCompra: Number(fd.get('precoCompra')) || 0,
+        parcelasCompra: Math.max(1, Math.floor(Number(fd.get('parcelasCompra')) || 1)),
+        precoVenda,
+        parcelasVenda: Math.max(1, Math.floor(Number(fd.get('parcelasVenda')) || 1)),
+        obs: (fd.get('obs') || '').trim()
+      });
+      renderTab();
+    });
+    const selFiltroV = document.getElementById('filtroVendas');
+    if (selFiltroV) selFiltroV.addEventListener('change', () => { filtroVendas = selFiltroV.value; renderTab(); });
+    document.querySelectorAll('[data-vpay]').forEach(btn => btn.addEventListener('click', () => {
+      const [id, lado, delta] = btn.dataset.vpay.split('|');
+      ajustarPagas(id, lado, Number(delta));
+    }));
+    document.querySelectorAll('[data-edit-venda]').forEach(btn => btn.addEventListener('click', () => startEditVenda(btn.dataset.editVenda)));
+    document.querySelectorAll('[data-cancel-venda]').forEach(btn => btn.addEventListener('click', cancelEditVenda));
+    document.querySelectorAll('[data-del-venda]').forEach(btn => btn.addEventListener('click', () => deleteVenda(btn.dataset.delVenda)));
+    document.querySelectorAll('[data-save-venda]').forEach(btn => btn.addEventListener('click', () => {
+      const id = btn.dataset.saveVenda;
+      const val = campo => document.getElementById(`ev-${campo}-${id}`).value;
+      const precoVenda = Number(val('precoVenda'));
+      if (!val('dataVenda') || !precoVenda || precoVenda <= 0) { alert('Informe a data e o preço de venda.'); return; }
+      saveEditVenda(id, {
+        maquina: val('maquina').trim(),
+        dataVenda: val('dataVenda'),
+        dataInstalacao: val('dataInstalacao'),
+        precoCompra: Number(val('precoCompra')) || 0,
+        parcelasCompra: Math.max(1, Math.floor(Number(val('parcelasCompra')) || 1)),
+        precoVenda,
+        parcelasVenda: Math.max(1, Math.floor(Number(val('parcelasVenda')) || 1)),
+        obs: val('obs').trim()
+      });
+    }));
   }
 }
 
