@@ -139,6 +139,27 @@ create table if not exists public.atendimentos (
 );
 create index if not exists atendimentos_empresa_data on public.atendimentos (empresa_id, data);
 
+-- Vendas de máquinas: controle de compra, venda e parcelas (não gera contas a pagar/receber)
+create table if not exists public.vendas_maquinas (
+  id uuid primary key default gen_random_uuid(),
+  created_at timestamptz not null default now(),
+  empresa_id uuid not null references public.empresas(id) on delete cascade,
+  maquina text,
+  data_venda date not null default current_date,
+  data_instalacao date,
+  preco_compra numeric(14,2) not null default 0 check (preco_compra >= 0),
+  preco_venda numeric(14,2) not null default 0 check (preco_venda >= 0),
+  parcelas_compra int not null default 1 check (parcelas_compra >= 1),
+  parcelas_venda int not null default 1 check (parcelas_venda >= 1),
+  pagas_compra int not null default 0,
+  pagas_venda int not null default 0,
+  observacao text,
+  check (pagas_compra between 0 and parcelas_compra),
+  check (pagas_venda between 0 and parcelas_venda)
+);
+create index if not exists vendas_maquinas_empresa_data on public.vendas_maquinas (empresa_id, data_venda);
+grant select, insert, update, delete on public.vendas_maquinas to authenticated;
+
 -- Níveis de acesso: permissoes = {"modulo": ["ver","criar",...], ...}
 create table if not exists public.niveis_acesso (
   id uuid primary key default gen_random_uuid(),
@@ -334,7 +355,7 @@ where not exists (select 1 from public.formas_compra);
 do $$
 declare t text; pol record;
 begin
-  foreach t in array array['empresas','parceiros','servicos','lancamentos','produtos','movimentos_estoque','categorias','formas_compra','tecnicos','atendimentos','niveis_acesso','perfis'] loop
+  foreach t in array array['empresas','parceiros','servicos','lancamentos','produtos','movimentos_estoque','categorias','formas_compra','tecnicos','atendimentos','vendas_maquinas','niveis_acesso','perfis'] loop
     execute format('alter table public.%I enable row level security', t);
     for pol in select policyname from pg_policies where schemaname = 'public' and tablename = t loop
       execute format('drop policy %I on public.%I', pol.policyname, t);
@@ -399,6 +420,12 @@ create policy ins on public.tecnicos for insert to authenticated with check (pod
 create policy upd on public.tecnicos for update to authenticated using (pode('servicos','editar'));
 create policy del on public.tecnicos for delete to authenticated using (pode('servicos','excluir'));
 
+-- vendas de máquinas
+create policy sel on public.vendas_maquinas for select to authenticated using (ve_empresa(empresa_id) and pode('maquinas','ver'));
+create policy ins on public.vendas_maquinas for insert to authenticated with check (ve_empresa(empresa_id) and pode('maquinas','criar'));
+create policy upd on public.vendas_maquinas for update to authenticated using (ve_empresa(empresa_id) and pode('maquinas','editar')) with check (ve_empresa(empresa_id));
+create policy del on public.vendas_maquinas for delete to authenticated using (ve_empresa(empresa_id) and pode('maquinas','excluir'));
+
 -- níveis e perfis: só administradores alteram
 create policy sel on public.niveis_acesso for select to authenticated using (usuario_ativo());
 create policy ins on public.niveis_acesso for insert to authenticated with check (eh_admin());
@@ -415,7 +442,7 @@ create policy del on public.perfis for delete to authenticated using (eh_admin()
 do $$
 declare t text;
 begin
-  foreach t in array array['empresas','parceiros','servicos','lancamentos','produtos','movimentos_estoque','categorias','formas_compra','tecnicos','atendimentos','niveis_acesso','perfis'] loop
+  foreach t in array array['empresas','parceiros','servicos','lancamentos','produtos','movimentos_estoque','categorias','formas_compra','tecnicos','atendimentos','vendas_maquinas','niveis_acesso','perfis'] loop
     if not exists (
       select 1 from pg_publication_tables
       where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t

@@ -13,6 +13,7 @@ O controle de caixa antigo (`index.html` na raiz) continua funcionando como ante
 | **Contas a pagar / receber** | Lançamentos com cliente/fornecedor, serviço, categoria, parcelas, baixa e estorno. Contas a pagar têm a coluna **Forma de compra**. Filtros por tipo, situação, cliente, serviço, categoria, forma de compra, datas e busca. Exportação em CSV. |
 | **Clientes e fornecedores** | Cadastro com totais recebidos e em aberto. |
 | **Serviços** | **Serviços realizados**: data, cliente, empresa, descrição, valor, técnico, nº do orçamento, laudo (sim/não) e forma de pagamento. Cada serviço lançado gera automaticamente uma **conta a receber** (editar o serviço atualiza a conta; excluir apaga a conta se ainda não foi recebida). Filtros por cliente, técnico, laudo, recebimento e período. Lista editável de **técnicos** e tabela opcional de tipos de serviço com preço. |
+| **Vendas de máquinas** | Data da venda e da instalação, preço e parcelas de compra e de venda, parcelas pagas/recebidas (situação automática), observação e totais. É um controle à parte: não gera contas a pagar/receber. |
 | **Estoque** | Produtos, saldo, mínimo, entradas/saídas/ajustes, geração automática de conta. |
 | **Categorias** | Categorias de receita e despesa, organizadas por grupo, e a lista de **Formas de compra**. Criar, renomear (as contas acompanham), desativar e excluir. |
 | **Importar** | Modelos de planilha (Excel/CSV) para contas, clientes/fornecedores, serviços, produtos, movimentações e categorias. Mostra a conferência linha a linha antes de gravar. |
@@ -21,7 +22,7 @@ O controle de caixa antigo (`index.html` na raiz) continua funcionando como ante
 
 ### Níveis de acesso
 
-Cada nível define, para cada área (Dashboard, Contas a receber, Contas a pagar, Clientes, Serviços, Estoque, Categorias, Empresas, Importar, Backup), o que a pessoa pode fazer: **ver, criar, editar, dar baixa, movimentar, excluir, exportar**. Cada usuário recebe um nível e a lista de empresas que pode acessar. Administradores podem tudo.
+Cada nível define, para cada área (Dashboard, Contas a receber, Contas a pagar, Clientes, Serviços, Vendas de máquinas, Estoque, Categorias, Empresas, Importar, Backup), o que a pessoa pode fazer: **ver, criar, editar, dar baixa, movimentar, excluir, exportar**. Cada usuário recebe um nível e a lista de empresas que pode acessar. Administradores podem tudo.
 
 As regras valem **no banco de dados** (Supabase), não só na tela: mesmo que alguém tente burlar o app, o servidor recusa.
 

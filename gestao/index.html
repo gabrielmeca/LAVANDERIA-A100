@@ -133,6 +133,7 @@
   .tag.receber, .tag.pago, .tag.ok, .tag.entrada { background: var(--green-soft); color: var(--green); }
   .tag.pagar, .tag.vencido, .tag.zerado, .tag.saida { background: var(--red-soft); color: var(--red); }
   .tag.pendente, .tag.baixo, .tag.ajuste { background: var(--amber-soft); color: var(--amber); }
+  .tag.parcial { background: var(--teal-soft); color: var(--teal-dark); }
   .tag.cancelado { background: var(--panel-2); color: var(--ink-muted); text-decoration: line-through; }
   .val-in { color: var(--green); font-weight: 600; }
   .val-out { color: var(--red); font-weight: 600; }
@@ -182,9 +183,9 @@
 const SUPABASE_URL = "https://rqyxigyabvpfovhhgetm.supabase.co";
 const SUPABASE_ANON_KEY = "sb_publishable_mOidO636lc40mqWAONsn9A_Enr8NDRF";
 
-const TABLES = ['empresas', 'parceiros', 'servicos', 'lancamentos', 'produtos', 'movimentos_estoque', 'categorias', 'formas_compra', 'tecnicos', 'atendimentos', 'niveis_acesso', 'perfis'];
+const TABLES = ['empresas', 'parceiros', 'servicos', 'lancamentos', 'produtos', 'movimentos_estoque', 'categorias', 'formas_compra', 'tecnicos', 'atendimentos', 'vendas_maquinas', 'niveis_acesso', 'perfis'];
 // tabelas de dados de negócio (as de usuários/níveis só existem online)
-const DATA_TABLES = ['empresas', 'parceiros', 'servicos', 'lancamentos', 'produtos', 'movimentos_estoque', 'categorias', 'formas_compra', 'tecnicos', 'atendimentos'];
+const DATA_TABLES = ['empresas', 'parceiros', 'servicos', 'lancamentos', 'produtos', 'movimentos_estoque', 'categorias', 'formas_compra', 'tecnicos', 'atendimentos', 'vendas_maquinas'];
 
 // ---------- níveis de acesso: o que cada módulo permite ----------
 const MODULOS = [
@@ -193,6 +194,7 @@ const MODULOS = [
   ['contas_pagar', 'Contas a pagar', ['ver', 'criar', 'editar', 'baixar', 'excluir', 'exportar']],
   ['parceiros', 'Clientes e fornecedores', ['ver', 'criar', 'editar', 'excluir']],
   ['servicos', 'Serviços', ['ver', 'criar', 'editar', 'excluir']],
+  ['maquinas', 'Vendas de máquinas', ['ver', 'criar', 'editar', 'excluir']],
   ['estoque', 'Estoque', ['ver', 'criar', 'editar', 'movimentar', 'excluir']],
   ['categorias', 'Categorias', ['ver', 'criar', 'editar', 'excluir']],
   ['empresas', 'Empresas', ['ver', 'criar', 'editar', 'excluir']],
@@ -283,7 +285,7 @@ const LocalDB = {
     if (t === 'servicos') nula('atendimentos', 'servico_id');
     if (t === 'tecnicos') nula('atendimentos', 'tecnico_id');
     if (t === 'lancamentos') nula('atendimentos', 'lancamento_id');
-    if (t === 'empresas') ['parceiros', 'servicos', 'lancamentos', 'produtos', 'movimentos_estoque', 'categorias', 'atendimentos'].forEach(x => db[x] = db[x].filter(r => r.empresa_id !== id));
+    if (t === 'empresas') ['parceiros', 'servicos', 'lancamentos', 'produtos', 'movimentos_estoque', 'categorias', 'atendimentos', 'vendas_maquinas'].forEach(x => db[x] = db[x].filter(r => r.empresa_id !== id));
     if (t === 'produtos') db.movimentos_estoque = db.movimentos_estoque.filter(r => r.produto_id !== id);
     if (t === 'parceiros') db.lancamentos = db.lancamentos.map(r => r.parceiro_id === id ? { ...r, parceiro_id: null } : r);
     if (t === 'servicos') db.lancamentos = db.lancamentos.map(r => r.servico_id === id ? { ...r, servico_id: null } : r);
@@ -332,7 +334,7 @@ function contaDoAtendimento(a, db) {
 // dados em memória
 const D = {}; TABLES.forEach(t => D[t] = []);
 const byId = t => id => D[t].find(r => r.id === id);
-const empresa = byId('empresas'), parceiro = byId('parceiros'), servico = byId('servicos'), produto = byId('produtos'), lancamento = byId('lancamentos'), categoria = byId('categorias'), nivel = byId('niveis_acesso'), tecnico = byId('tecnicos'), atendimento = byId('atendimentos');
+const empresa = byId('empresas'), parceiro = byId('parceiros'), servico = byId('servicos'), produto = byId('produtos'), lancamento = byId('lancamentos'), categoria = byId('categorias'), nivel = byId('niveis_acesso'), tecnico = byId('tecnicos'), atendimento = byId('atendimentos'), vendaMaquina = byId('vendas_maquinas');
 
 async function loadAll() {
   const tabs = mode === 'local' ? DATA_TABLES : TABLES;
@@ -355,10 +357,11 @@ async function loadAll() {
       const emps = meuPerfil?.empresas?.length ? new Set(meuPerfil.empresas) : null;
       const okEmp = id => !emps || !id || emps.has(id);
       D.empresas = D.empresas.filter(e => okEmp(e.id));
-      ['parceiros', 'servicos', 'categorias', 'lancamentos', 'produtos', 'movimentos_estoque', 'atendimentos'].forEach(t => D[t] = D[t].filter(r => okEmp(r.empresa_id)));
+      ['parceiros', 'servicos', 'categorias', 'lancamentos', 'produtos', 'movimentos_estoque', 'atendimentos', 'vendas_maquinas'].forEach(t => D[t] = D[t].filter(r => okEmp(r.empresa_id)));
       D.lancamentos = D.lancamentos.filter(l => canConta(l.tipo, 'ver'));
       if (!can('estoque', 'ver')) { D.produtos = []; D.movimentos_estoque = []; }
       if (!can('servicos', 'ver')) D.atendimentos = [];
+      if (!can('maquinas', 'ver')) D.vendas_maquinas = [];
     }
   }
 }
@@ -488,6 +491,7 @@ const TABS = [
   ['contas', 'Contas a pagar / receber', () => tiposContaPermitidos('ver').length > 0],
   ['parceiros', 'Clientes e fornecedores', () => can('parceiros', 'ver')],
   ['servicos', 'Serviços', () => can('servicos', 'ver')],
+  ['maquinas', 'Vendas de máquinas', () => can('maquinas', 'ver')],
   ['estoque', 'Estoque', () => can('estoque', 'ver')],
   ['categorias', 'Categorias', () => can('categorias', 'ver')],
   ['importar', 'Importar', () => can('importar', 'usar')],
@@ -544,7 +548,7 @@ function renderTab() {
       : `<div class="card"><h2 class="card-title">Nenhuma empresa liberada</h2><p class="card-sub">Peça ao administrador para liberar o acesso a pelo menos uma empresa.</p></div>`;
     return;
   }
-  ({ dashboard: tabDashboard, contas: tabContas, parceiros: tabParceiros, servicos: tabServicos, estoque: tabEstoque, categorias: tabCategorias, importar: tabImportar, empresas: tabEmpresas, usuarios: tabUsuarios }[tab] || tabDashboard)(body);
+  ({ dashboard: tabDashboard, contas: tabContas, parceiros: tabParceiros, servicos: tabServicos, maquinas: tabMaquinas, estoque: tabEstoque, categorias: tabCategorias, importar: tabImportar, empresas: tabEmpresas, usuarios: tabUsuarios }[tab] || tabDashboard)(body);
 }
 
 function presetButtons(state, fnName) {
@@ -984,7 +988,7 @@ function salvarSimples(ev, table, id) {
 }
 function excluir(table, id, nome) {
   const avisos = {
-    empresas: 'Isso apaga TODAS as contas, produtos, movimentações, clientes e serviços exclusivos desta empresa.',
+    empresas: 'Isso apaga TODAS as contas, produtos, movimentações, vendas de máquinas, clientes e serviços exclusivos desta empresa.',
     parceiros: 'As contas ligadas a este cadastro ficam sem cliente/fornecedor.',
     servicos: 'As contas ligadas a este serviço ficam sem serviço.',
     produtos: 'Todo o histórico de movimentações deste produto também será apagado.'
@@ -1213,6 +1217,128 @@ function formServico(id) {
       </div>
       <div class="modal-foot"><button type="button" class="btn ghost" onclick="closeModal()">Cancelar</button><button class="btn">Salvar</button></div>
     </form>`);
+}
+
+// ---------------- VENDAS DE MÁQUINAS ----------------
+// Controle à parte: não gera lançamentos em Contas a pagar / receber.
+const VF = { q: '', situacao: '', preset: 'tudo', de: '', ate: '' };
+const SIT_VM = { pendente: 'Pendente', parcial: 'Parcial', pago: 'Pago' };
+const FILTRO_VM = [['receber', 'Cliente ainda deve'], ['pagar', 'Ainda devo ao fornecedor'], ['quitada', 'Quitadas'], ['instalar', 'Sem data de instalação']];
+function setVF(k, v) { VF[k] = v; if (k === 'de' || k === 'ate') VF.preset = ''; renderMaquinasLista(); }
+function setVmPreset(p) { VF.preset = p; [VF.de, VF.ate] = presetRange(p); renderTab(); }
+// lado = 'compra' (eu pago ao fornecedor) ou 'venda' (o cliente me paga)
+function ladoMaquina(v, lado) {
+  const preco = num(v['preco_' + lado]), parcelas = Math.max(1, num(v['parcelas_' + lado])), pagas = Math.min(parcelas, num(v['pagas_' + lado]));
+  const pago = pagas === parcelas ? preco : Math.round(preco * pagas / parcelas * 100) / 100;
+  return { preco, parcelas, pagas, pago, falta: preco - pago, status: !preco || pagas === parcelas ? 'pago' : pagas ? 'parcial' : 'pendente' };
+}
+function tabMaquinas(body) {
+  body.innerHTML = `
+    <div class="toolbar"><h2 style="font-size:18px">Vendas de máquinas</h2>
+      <div class="actions">${can('maquinas', 'criar') ? `<button class="btn" onclick="formMaquina()">+ Nova venda</button>` : ''}</div></div>
+    <p class="muted" style="margin:-4px 0 12px">Controle à parte: as parcelas daqui <b>não</b> criam lançamentos em Contas a pagar / receber.</p>
+    <div class="kpis" id="vmKpis"></div>
+    <div class="filters">
+      <div class="f wide"><label>Buscar</label><input type="search" value="${esc(VF.q)}" placeholder="Máquina, comprador, observação…" oninput="setVF('q', this.value)"></div>
+      <div class="f"><label>Situação</label><select onchange="setVF('situacao', this.value)">${opts(FILTRO_VM, VF.situacao, 'Todas')}</select></div>
+      <div class="f"><label>De (data da venda)</label><input type="date" value="${VF.de}" onchange="setVF('de', this.value)"></div>
+      <div class="f"><label>Até</label><input type="date" value="${VF.ate}" onchange="setVF('ate', this.value)"></div>
+      ${presetButtons(VF, 'setVmPreset')}
+    </div>
+    <div class="card"><div id="vmLista"></div></div>`;
+  renderMaquinasLista();
+}
+function filtrarMaquinas() {
+  const q = VF.q.trim().toLowerCase();
+  return escopo(D.vendas_maquinas).filter(v => {
+    const deveCliente = ladoMaquina(v, 'venda').status !== 'pago', devoFornecedor = ladoMaquina(v, 'compra').status !== 'pago';
+    if (VF.situacao === 'receber' && !deveCliente) return false;
+    if (VF.situacao === 'pagar' && !devoFornecedor) return false;
+    if (VF.situacao === 'quitada' && (deveCliente || devoFornecedor)) return false;
+    if (VF.situacao === 'instalar' && v.data_instalacao) return false;
+    if ((VF.de || VF.ate) && !inPeriod(v.data_venda, VF.de, VF.ate)) return false;
+    return !q || [v.maquina, v.observacao].join(' ').toLowerCase().includes(q);
+  }).sort((a, b) => b.data_venda.localeCompare(a.data_venda) || (b.created_at || '').localeCompare(a.created_at || ''));
+}
+function renderMaquinasLista() {
+  const el = document.getElementById('vmLista'); if (!el) return;
+  const rows = filtrarMaquinas();
+  const multi = !empresaAtual && D.empresas.length > 1;
+  const soma = (lado, campo) => rows.reduce((s, v) => s + ladoMaquina(v, lado)[campo], 0);
+  const vendido = soma('venda', 'preco'), comprado = soma('compra', 'preco');
+  const kpi = (nome, valor, pe, hero) => `<div class="kpi ${hero ? 'hero' : ''}"><p class="kpi-label">${nome}</p><p class="kpi-value">${brl(valor)}</p><div class="kpi-foot">${pe}</div></div>`;
+  document.getElementById('vmKpis').innerHTML =
+    kpi('Lucro bruto', vendido - comprado, 'vendas − compras', true) +
+    kpi('Total vendido', vendido, `${rows.length} venda(s)`) +
+    kpi('Total comprado', comprado, 'custo das máquinas') +
+    kpi('A receber', soma('venda', 'falta'), 'dos clientes') +
+    kpi('A pagar', soma('compra', 'falta'), 'ao fornecedor');
+  const pode = can('maquinas', 'editar');
+  const preco = l => `${brl(l.preco)}${l.preco ? `<div class="muted">${l.parcelas}x de ${brl(l.preco / l.parcelas)}</div>` : ''}`;
+  const pagamento = (v, lado) => {
+    const l = ladoMaquina(v, lado);
+    if (!l.preco) return '<span class="muted">—</span>';
+    const b = (n, sinal, off, dica) => pode ? `<button class="ibtn" ${off ? 'disabled style="opacity:.35"' : ''} title="${dica}" aria-label="${dica}" onclick="marcarParcela('${v.id}','${lado}',${n})">${sinal}</button>` : '';
+    return `<span class="tag ${l.status}">${SIT_VM[l.status]}</span><div style="white-space:nowrap">${b(-1, '−', l.pagas <= 0, 'Desmarcar uma parcela paga')}<span class="muted">${l.pagas}/${l.parcelas}</span>${b(1, '+', l.pagas >= l.parcelas, 'Marcar mais uma parcela paga')}</div>`;
+  };
+  el.innerHTML = rows.length ? `<div class="tbl-wrap"><table>
+    <thead><tr><th>Venda</th><th>Instalação</th>${multi ? '<th>Empresa</th>' : ''}<th>Máquina / observação</th><th class="num">Compra</th><th>Pago ao fornecedor</th><th class="num">Venda</th><th>Recebido do cliente</th><th class="num">Lucro</th><th></th></tr></thead>
+    <tbody>${rows.map(v => {
+      const c = ladoMaquina(v, 'compra'), d = ladoMaquina(v, 'venda'), lucro = d.preco - c.preco;
+      return `<tr><td>${fmtDate(v.data_venda)}</td><td>${v.data_instalacao ? fmtDate(v.data_instalacao) : '<span class="muted">A definir</span>'}</td>${multi ? `<td>${esc(nomeEmpresa(v.empresa_id))}</td>` : ''}
+        <td>${v.maquina ? `<b>${esc(v.maquina)}</b>` : ''}${v.observacao ? `<div class="muted" style="white-space:pre-line">${esc(v.observacao)}</div>` : v.maquina ? '' : '—'}</td>
+        <td class="num">${preco(c)}</td><td>${pagamento(v, 'compra')}</td>
+        <td class="num">${preco(d)}</td><td>${pagamento(v, 'venda')}</td>
+        <td class="num ${lucro < 0 ? 'val-out' : 'val-in'}">${brl(lucro)}</td>
+        <td class="acts">${pode ? `<button class="ibtn" onclick="formMaquina('${v.id}')">Editar</button>` : ''}${can('maquinas', 'excluir') ? `<button class="ibtn danger" onclick="excluirMaquina('${v.id}')">Excluir</button>` : ''}</td></tr>`;
+    }).join('')}</tbody></table></div>` : `<p class="empty">${escopo(D.vendas_maquinas).length ? 'Nenhuma venda encontrada com esses filtros.' : 'Nenhuma venda de máquina registrada ainda.'}</p>`;
+}
+function formMaquina(id) {
+  const v = id ? vendaMaquina(id) : null;
+  const lado = (l, titulo, pagasLabel) => `<div class="sub-box">
+      <div class="fld"><label>Preço de ${titulo} (R$)</label><input name="preco_${l}" type="number" step="0.01" min="0" required value="${v ? num(v['preco_' + l]).toFixed(2) : ''}"></div>
+      <div class="fld"><label>Parcelas da ${titulo}</label><input name="parcelas_${l}" type="number" step="1" min="1" max="360" required value="${v ? v['parcelas_' + l] : 1}"></div>
+      <div class="fld"><label>${pagasLabel}</label><input name="pagas_${l}" type="number" step="1" min="0" max="360" required value="${v ? v['pagas_' + l] : 0}"></div></div>`;
+  openModal(v ? 'Editar venda de máquina' : 'Nova venda de máquina', `
+    <form id="mform" onsubmit="return salvarMaquina(event, ${v ? `'${v.id}'` : 'null'})">
+      <div class="form-grid">
+        <div class="fld"><label>Data da venda</label><input name="data_venda" type="date" required value="${v?.data_venda || today()}"></div>
+        <div class="fld"><label>Data da instalação</label><input name="data_instalacao" type="date" value="${v?.data_instalacao || ''}"></div>
+        <div class="fld"><label>Empresa</label><select name="empresa_id" required>${empresaOpts(v ? v.empresa_id : (empresaAtual || D.empresas[0]?.id))}</select></div>
+        <div class="fld full"><label>Máquina (opcional)</label><input name="maquina" maxlength="160" value="${esc(v?.maquina)}" placeholder="Ex.: Lavadora 10 kg"></div>
+        ${lado('compra', 'compra', 'Já paguei (parcelas)')}
+        ${lado('venda', 'venda', 'Já recebi (parcelas)')}
+        <div class="fld full"><label>Observação</label><textarea name="observacao" rows="3" maxlength="1000" placeholder="Quem comprou ou qualquer anotação">${esc(v?.observacao)}</textarea></div>
+      </div>
+      <div class="modal-foot"><button type="button" class="btn ghost" onclick="closeModal()">Cancelar</button><button class="btn">${v ? 'Salvar' : 'Registrar venda'}</button></div>
+    </form>`);
+}
+function salvarMaquina(ev, id) {
+  ev.preventDefault();
+  const v = Object.fromEntries(new FormData(ev.target));
+  const row = {
+    data_venda: v.data_venda, data_instalacao: v.data_instalacao || null, empresa_id: v.empresa_id,
+    maquina: v.maquina.trim() || null, observacao: v.observacao.trim() || null
+  };
+  for (const l of ['compra', 'venda']) {
+    row['preco_' + l] = num(v['preco_' + l]);
+    row['parcelas_' + l] = num(v['parcelas_' + l]);
+    row['pagas_' + l] = num(v['pagas_' + l]);
+    if (row['pagas_' + l] > row['parcelas_' + l]) { alert(`Na ${l}, as parcelas já pagas não podem passar do total de parcelas.`); return false; }
+  }
+  run(() => id ? DB().update('vendas_maquinas', id, row) : DB().insert('vendas_maquinas', [row]), id ? 'Venda atualizada' : 'Venda registrada');
+  return false;
+}
+function marcarParcela(id, lado, delta) {
+  const v = vendaMaquina(id); if (!v) return;
+  const l = ladoMaquina(v, lado), n = l.pagas + delta;
+  if (n < 0 || n > l.parcelas) return;
+  run(() => DB().update('vendas_maquinas', id, { ['pagas_' + lado]: n }), `${lado === 'venda' ? 'Recebido' : 'Pago'}: ${n}/${l.parcelas}`);
+}
+function excluirMaquina(id) {
+  const v = vendaMaquina(id); if (!v) return;
+  if (!confirm(`Excluir a venda ${v.maquina ? `"${v.maquina}" ` : ''}de ${fmtDate(v.data_venda)}?`)) return;
+  run(() => DB().remove('vendas_maquinas', id), 'Venda excluída');
 }
 
 // ---------------- ESTOQUE ----------------
